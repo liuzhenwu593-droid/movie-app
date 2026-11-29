@@ -4,6 +4,11 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true">
+        <!-- 白屏闪退修复：禁用 Impeller (Vulkan)，改用 OpenGL/Skia 渲染。
+             vivo Mali-G610 上 Impeller 初始化即崩，debug 与 release 均白屏。 -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
