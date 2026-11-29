@@ -32,10 +32,10 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Flutter 3.35.7
+      - name: Set up Flutter 3.50.1
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.35.7"
+          flutter-version: "3.50.1"
           channel: stable
           cache: true
 
@@ -91,11 +91,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Flutter 3.35.7
+      - name: Set up Flutter 3.50.1
         if: steps.check.outputs.has_secrets == 'true'
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.35.7"
+          flutter-version: "3.50.1"
           channel: stable
           cache: true
 
@@ -141,7 +141,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ci-latest
-          name: "CI 最新构建（影视 0.2.0）"
+          name: "CI 最新构建（影视 0.2.2）"
           prerelease: true
           files: build/app/outputs/flutter-apk/app-release.apk
           fail_on_unmatched_files: false
