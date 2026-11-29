@@ -1,8 +1,17 @@
 name: Build 影视 APK
 
-# Debug APK only (GitHub CI 打包，本地无 Android SDK)。
+# GitHub CI 打包，本地无 Android SDK。
 # 触发：推 main 或手动 workflow_dispatch。
-# 产物：debug APK，workflow artifact，保留 7 天。
+# 产物：debug APK + 正式签名 release APK，workflow artifact，保留 7 天；
+# release APK 同时发布到 rolling release ci-latest。
+# Release 签名依赖 4 个 Secrets：
+#   ANDROID_KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD
+# 未配置时 release 任务自动跳过（显示为成功），不阻塞 CI。
+# 密钥是本 App 专用新生成（不要复用其他 App 的签名密钥），keystore 文件本身
+# 绝不要提交进仓库。
+
+permissions:
+  contents: write
 
 on:
   push:
@@ -57,3 +66,82 @@ jobs:
           path: build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
           retention-days: 7
+
+  build-release:
+    name: Release APK (signed)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check signing secrets
+        id: check
+        run: |
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "has_secrets=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_secrets=false" >> "$GITHUB_OUTPUT"
+            echo "未配置签名 Secrets，跳过 release 打包（debug 任务仍正常执行）。"
+          fi
+
+      - name: Set up JDK 17
+        if: steps.check.outputs.has_secrets == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter 3.35.7
+        if: steps.check.outputs.has_secrets == 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.35.7"
+          channel: stable
+          cache: true
+
+      - name: Restore release keystore
+        if: steps.check.outputs.has_secrets == 'true'
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/movie-release.jks
+          chmod 600 android/movie-release.jks
+
+      - name: Write keystore.properties
+        if: steps.check.outputs.has_secrets == 'true'
+        run: |
+          cat > android/keystore.properties <<EOF
+          storeFile=movie-release.jks
+          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          keyPassword=${{ secrets.KEY_PASSWORD }}
+          EOF
+
+      - name: Grant execute permission for gradlew
+        if: steps.check.outputs.has_secrets == 'true'
+        run: chmod +x android/gradlew
+
+      - name: Install dependencies
+        if: steps.check.outputs.has_secrets == 'true'
+        run: flutter pub get
+
+      - name: Build release APK
+        if: steps.check.outputs.has_secrets == 'true'
+        run: flutter build apk --release --dart-define=CI_RUN_NUMBER=${{ github.run_number }}
+
+      - name: Upload release APK
+        if: steps.check.outputs.has_secrets == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: movie-release-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish signed APK to rolling release
+        if: steps.check.outputs.has_secrets == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ci-latest
+          name: "CI 最新构建（影视 0.2.0）"
+          prerelease: true
+          files: build/app/outputs/flutter-apk/app-release.apk
+          fail_on_unmatched_files: false

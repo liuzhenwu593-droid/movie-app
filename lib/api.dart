@@ -402,6 +402,30 @@ const Map<String, int> homeCategoryParents = {
 '动漫': 4,
 };
 
+/// 解析日志：记录播放地址解析的每次尝试（播放页“更多设置 → 解析日志”
+/// 里查看）。只在内存里，最多保留 50 条，不写盘。
+class ParseLogEntry {
+const ParseLogEntry({required this.time, required this.label, required this.result});
+
+final DateTime time;
+final String label;
+final String result;
+}
+
+class ParseLog {
+static final List<ParseLogEntry> _entries = [];
+
+static List<ParseLogEntry> get entries => List.unmodifiable(_entries);
+
+static void add(String label, String result) {
+_entries.insert(
+0,
+ParseLogEntry(time: DateTime.now(), label: label, result: result),
+);
+if (_entries.length > 50) _entries.removeRange(50, _entries.length);
+}
+}
+
 final _m3u8InText = RegExp(r'https?://\S+?\.m3u8');
 
 /// 播放地址解析：直链 m3u8 原样返回；share 中转页则请求页面抠出第一个
@@ -412,10 +436,13 @@ try {
 final text = await _getText(url, timeoutSeconds: 8);
 final m = _m3u8InText.firstMatch(text);
 if (m!= null) {
-return m.group(0)!.replaceAll(r'\/', '/').replaceAll(r'\u0026', '&');
+final found = m.group(0)!.replaceAll(r'\/', '/').replaceAll(r'\u0026', '&');
+ParseLog.add('解析 $url', found);
+return found;
 }
-} catch (_) {
-// 解析失败不致命：原样返回，让播放器试。
+ParseLog.add('解析 $url', '页面里没找到 m3u8，原样播放');
+} catch (e) {
+ParseLog.add('解析 $url', '失败：$e');
 }
 return url;
 }

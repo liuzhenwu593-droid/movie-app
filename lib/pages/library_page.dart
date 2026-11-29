@@ -5,6 +5,8 @@ library;
 import 'package:flutter/material.dart';
 
 import '../api.dart';
+import '../download.dart';
+import '../player_settings.dart';
 import '../store.dart';
 import '../widgets.dart';
 import 'detail_page.dart';
@@ -52,6 +54,9 @@ class LibraryPage extends StatefulWidget {
     required this.sources,
     required this.favorites,
     required this.watch,
+    required this.settings,
+    required this.downloads,
+    required this.searchHistory,
     this.initialGenre,
   });
 
@@ -59,6 +64,9 @@ class LibraryPage extends StatefulWidget {
   final SourceManager sources;
   final FavoritesStore favorites;
   final WatchStore watch;
+  final PlayerSettings settings;
+  final DownloadManager downloads;
+  final SearchHistoryStore searchHistory;
   final String? initialGenre;
 
   @override
@@ -159,6 +167,9 @@ class _LibraryPageState extends State<LibraryPage> {
           api: widget.api,
           favorites: widget.favorites,
           watch: widget.watch,
+          settings: widget.settings,
+          downloads: widget.downloads,
+          searchHistory: widget.searchHistory,
         ),
       ),
     );

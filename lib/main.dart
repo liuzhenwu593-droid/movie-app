@@ -1,14 +1,16 @@
-/// 影视 — 资源站接口版 v0.1.0（本地测试版）。
+/// 影视 — 资源站接口版 v0.2.0。
 /// 多源 MacCMS 采集接口聚合：首页 / 片库 / 收藏 / 我的。
 library;
 
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'download.dart';
 import 'pages/favorites_page.dart';
 import 'pages/home_page.dart';
 import 'pages/library_page.dart';
 import 'pages/profile_page.dart';
+import 'player_settings.dart';
 import 'store.dart';
 
 void main() async {
@@ -18,6 +20,8 @@ void main() async {
   final favorites = await FavoritesStore.load();
   final watch = await WatchStore.load();
   final searchHistory = await SearchHistoryStore.load();
+  final settings = await PlayerSettings.load();
+  final downloads = await DownloadManager.load();
   runApp(
     MovieApp(
       api: api,
@@ -25,6 +29,8 @@ void main() async {
       favorites: favorites,
       watch: watch,
       searchHistory: searchHistory,
+      settings: settings,
+      downloads: downloads,
     ),
   );
 }
@@ -37,6 +43,8 @@ class MovieApp extends StatelessWidget {
     required this.favorites,
     required this.watch,
     required this.searchHistory,
+    required this.settings,
+    required this.downloads,
   });
 
   final VodApi api;
@@ -44,6 +52,8 @@ class MovieApp extends StatelessWidget {
   final FavoritesStore favorites;
   final WatchStore watch;
   final SearchHistoryStore searchHistory;
+  final PlayerSettings settings;
+  final DownloadManager downloads;
 
   @override
   Widget build(BuildContext context) {
@@ -70,6 +80,8 @@ class MovieApp extends StatelessWidget {
         favorites: favorites,
         watch: watch,
         searchHistory: searchHistory,
+        settings: settings,
+        downloads: downloads,
       ),
     );
   }
@@ -82,6 +94,8 @@ class _HomeShell extends StatefulWidget {
     required this.favorites,
     required this.watch,
     required this.searchHistory,
+    required this.settings,
+    required this.downloads,
   });
 
   final VodApi api;
@@ -89,6 +103,8 @@ class _HomeShell extends StatefulWidget {
   final FavoritesStore favorites;
   final WatchStore watch;
   final SearchHistoryStore searchHistory;
+  final PlayerSettings settings;
+  final DownloadManager downloads;
 
   @override
   State<_HomeShell> createState() => _HomeShellState();
@@ -108,23 +124,34 @@ class _HomeShellState extends State<_HomeShell> {
         favorites: widget.favorites,
         watch: widget.watch,
         searchHistory: widget.searchHistory,
+        settings: widget.settings,
+        downloads: widget.downloads,
       ),
       LibraryPage(
         api: widget.api,
         sources: widget.sources,
         favorites: widget.favorites,
         watch: widget.watch,
+        settings: widget.settings,
+        downloads: widget.downloads,
+        searchHistory: widget.searchHistory,
       ),
       FavoritesPage(
         api: widget.api,
         favorites: widget.favorites,
         watch: widget.watch,
+        settings: widget.settings,
+        downloads: widget.downloads,
+        searchHistory: widget.searchHistory,
       ),
       ProfilePage(
         api: widget.api,
         sources: widget.sources,
         favorites: widget.favorites,
         watch: widget.watch,
+        settings: widget.settings,
+        downloads: widget.downloads,
+        searchHistory: widget.searchHistory,
         onOpenFavorites: _openFavoritesTab,
       ),
     ];

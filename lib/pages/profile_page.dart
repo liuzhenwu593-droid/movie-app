@@ -7,7 +7,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import '../api.dart';
+import '../download.dart';
+import '../player_settings.dart';
 import '../store.dart';
+import 'downloads_page.dart';
 import 'sources_page.dart';
 
 class ProfilePage extends StatelessWidget {
@@ -17,6 +20,9 @@ class ProfilePage extends StatelessWidget {
     required this.sources,
     required this.favorites,
     required this.watch,
+    required this.settings,
+    required this.downloads,
+    required this.searchHistory,
     required this.onOpenFavorites,
   });
 
@@ -24,6 +30,9 @@ class ProfilePage extends StatelessWidget {
   final SourceManager sources;
   final FavoritesStore favorites;
   final WatchStore watch;
+  final PlayerSettings settings;
+  final DownloadManager downloads;
+  final SearchHistoryStore searchHistory;
   final VoidCallback onOpenFavorites;
 
   @override
@@ -128,6 +137,22 @@ class ProfilePage extends StatelessWidget {
               onTap: onOpenFavorites,
             ),
             _MenuItem(
+              icon: Icons.download_outlined,
+              label: '下载管理',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => DownloadsPage(
+                    api: api,
+                    favorites: favorites,
+                    watch: watch,
+                    settings: settings,
+                    downloads: downloads,
+                    searchHistory: searchHistory,
+                  ),
+                ),
+              ),
+            ),
+            _MenuItem(
               icon: Icons.delete_outline,
               label: '清理缓存',
               onTap: () async {
@@ -165,7 +190,7 @@ class ProfilePage extends StatelessWidget {
                 showAboutDialog(
                   context: context,
                   applicationName: '影视',
-                  applicationVersion: '0.1.0 本地测试版',
+                  applicationVersion: '0.2.0 正式版',
                   children: const [
                     Text('影视聚合：多资源站接口聚合搜索、在线看剧。'),
                     SizedBox(height: 8),
@@ -179,7 +204,7 @@ class ProfilePage extends StatelessWidget {
         const SizedBox(height: 16),
         Center(
           child: Text(
-            '影视 0.1.0 · 本地测试版',
+            '影视 0.2.0',
             style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
           ),
         ),

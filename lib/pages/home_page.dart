@@ -10,6 +10,8 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../api.dart';
+import '../download.dart';
+import '../player_settings.dart';
 import '../store.dart';
 import '../widgets.dart';
 import 'detail_page.dart';
@@ -37,6 +39,8 @@ class HomePage extends StatefulWidget {
     required this.sources,
     required this.favorites,
     required this.watch,
+    required this.settings,
+    required this.downloads,
     required this.searchHistory,
   });
 
@@ -44,6 +48,8 @@ class HomePage extends StatefulWidget {
   final SourceManager sources;
   final FavoritesStore favorites;
   final WatchStore watch;
+  final PlayerSettings settings;
+  final DownloadManager downloads;
   final SearchHistoryStore searchHistory;
 
   @override
@@ -162,6 +168,9 @@ class _HomePageState extends State<HomePage> {
           api: widget.api,
           favorites: widget.favorites,
           watch: widget.watch,
+          settings: widget.settings,
+          downloads: widget.downloads,
+          searchHistory: widget.searchHistory,
         ),
       ),
     );
@@ -175,6 +184,9 @@ class _HomePageState extends State<HomePage> {
           sources: widget.sources,
           favorites: widget.favorites,
           watch: widget.watch,
+          settings: widget.settings,
+          downloads: widget.downloads,
+          searchHistory: widget.searchHistory,
           initialGenre: genre,
         ),
       ),
@@ -188,6 +200,8 @@ class _HomePageState extends State<HomePage> {
           api: widget.api,
           favorites: widget.favorites,
           watch: widget.watch,
+          settings: widget.settings,
+          downloads: widget.downloads,
           searchHistory: widget.searchHistory,
           initialQuery: query,
         ),
