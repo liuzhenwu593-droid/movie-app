@@ -1,0 +1,31 @@
+name: movie
+description: "影视聚合 — 资源站接口版（MacCMS 采集接口，多源聚合）"
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.9.0
+  flutter: ">=3.35.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # HLS (m3u8) playback on Android is ExoPlayer under the hood.
+  video_player: ^2.9.5
+  shared_preferences: ^2.3.2
+  # Swipe left side = screen brightness (real system brightness).
+  screen_brightness: ^2.1.0
+  cached_network_image: ^3.4.1
+  flutter_cache_manager: ^3.4.1
+  # Screen wakelock while playing. Pinned to 1.3.3 on purpose:
+  # 1.4.0+ requires package_info_plus ^9.0.0, whose kotlin-stdlib 2.2.0
+  # the project's Kotlin 1.9.21 compiler cannot read.
+  wakelock_plus: 1.3.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

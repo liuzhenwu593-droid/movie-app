@@ -1,0 +1,653 @@
+/// MacCMS V10 采集接口客户端（资源站接口版）。
+///
+/// 端点（均已于 2026-11-29 沙箱实测存活）：
+/// GET {base}?ac=videolist&pg=N 最新列表
+/// GET {base}?ac=videolist&wd=关键词 搜索
+/// GET {base}?ac=videolist&t=子分类 id 按子分类过滤（顶级分类 id 无效）
+/// GET {base}?ac=detail&ids=vod_id 详情（含播放地址）
+/// GET {base}?ac=list 分类表
+/// 无需 key。播放地址格式：组之间用 $$$ 分隔，组内每集 "名称\$地址"，集之间用 # 分隔。
+///
+/// 已知限制（实测）：
+/// - t= 只对叶子分类 id 有效（动作 6 / 喜剧 7 / 国产剧 13 …），顶级 id
+/// （电影 1 / 剧集 2 …）返回 0 条。首页分类 tab 因此在客户端按
+/// type_id_1 过滤，片库的类型筛选走叶子 id。
+/// - 部分源的播放地址是 share 中转页而非直链 m3u8，播放前用
+/// [resolvePlayUrl] 尝试从页面里抠出真实 m3u8，抠不到就原样交给播放器。
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _browserUa =
+'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 '
+'(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+
+/// 标题/分类里的成人内容关键词：命中即丢弃（本应用只做干净影视）。
+const _adultKeywords = [
+'成人',
+'伦理',
+'情色',
+'三级',
+'性爱',
+'自拍',
+'主播',
+'无码',
+'熟女',
+'人妻',
+'乱伦',
+'制服',
+'女同',
+'萝莉',
+'重口',
+'人兽',
+'福利姬',
+'写真',
+'巨乳',
+'强奸',
+'av',
+];
+
+bool _looksAdult(String text) {
+final t = text.toLowerCase();
+return _adultKeywords.any((k) => t.contains(k.toLowerCase()));
+}
+
+/// 一个资源站。
+class VodSource {
+VodSource({
+required this.id,
+required this.name,
+required this.base,
+this.enabled = true,
+this.builtin = true,
+});
+
+factory VodSource.fromJson(Map<String, dynamic> json) => VodSource(
+id: json['id'] as String,
+name: json['name'] as String,
+base: json['base'] as String,
+enabled: (json['enabled'] as bool?) ?? true,
+builtin: (json['builtin'] as bool?) ?? false,
+);
+
+final String id;
+final String name;
+
+/// 采集接口根地址，以 / 结尾，如
+/// http://cj.lziapi.com/api.php/provide/vod/
+final String base;
+bool enabled;
+final bool builtin;
+
+Map<String, dynamic> toJson() => {
+'id': id,
+'name': name,
+'base': base,
+'enabled': enabled,
+'builtin': builtin,
+};
+
+String get host {
+try {
+return Uri.parse(base).host;
+} catch (_) {
+return base;
+}
+}
+}
+
+/// 默认源（2026-11-29 全部实测存活，total 为当时片库总量）。
+/// 乐播资源 lbapi9.com 同样存活（34 万条）但全站皆为成人分类，已排除。
+List<VodSource> defaultSources() => [
+VodSource(id: 'lz', name: '量子资源', base: 'http://cj.lziapi.com/api.php/provide/vod/'),
+VodSource(id: 'ff', name: '非凡资源', base: 'http://cj.ffzyapi.com/api.php/provide/vod/'),
+VodSource(id: 'bf', name: '暴风资源', base: 'https://bfzyapi.com/api.php/provide/vod/'),
+VodSource(id: 'wj', name: '无尽资源', base: 'https://api.wujinapi.com/api.php/provide/vod/'),
+VodSource(id: 'zd', name: '最大资源', base: 'https://api.zuidapi.com/api.php/provide/vod/'),
+VodSource(id: 'sn', name: '索尼资源', base: 'https://suonizy.net/api.php/provide/vod/'),
+];
+
+/// 资源站管理：本地持久化（增/删/改/开关），域名常变常死，绝不写死单一源。
+class SourceManager extends ChangeNotifier {
+SourceManager._(this._prefs) {
+final raw = _prefs.getString(_key);
+if (raw!= null) {
+try {
+final data = jsonDecode(raw);
+if (data is List) {
+_sources = data
+.whereType<Map<String, dynamic>>()
+.map(VodSource.fromJson)
+.toList();
+}
+} catch (_) {
+// Corrupt stored list: fall back to defaults.
+}
+}
+if (_sources.isEmpty) _sources = defaultSources();
+}
+
+static const _key = 'vod_sources_v1';
+
+final SharedPreferences _prefs;
+late List<VodSource> _sources;
+
+static Future<SourceManager> load() async {
+return SourceManager._(await SharedPreferences.getInstance());
+}
+
+List<VodSource> get sources => List.unmodifiable(_sources);
+List<VodSource> get enabled => _sources.where((s) => s.enabled).toList();
+
+VodSource? byId(String id) {
+for (final s in _sources) {
+if (s.id == id) return s;
+}
+return null;
+}
+
+Future<void> _persist() async {
+await _prefs.setString(
+_key,
+jsonEncode(_sources.map((s) => s.toJson()).toList()),
+);
+notifyListeners();
+}
+
+Future<void> toggle(VodSource source, bool enabled) async {
+source.enabled = enabled;
+await _persist();
+}
+
+Future<void> add(String name, String base) async {
+final id = 'u${DateTime.now().millisecondsSinceEpoch}';
+_sources.add(VodSource(id: id, name: name, base: base, builtin: false));
+await _persist();
+}
+
+Future<void> update(VodSource source, String name, String base) async {
+final i = _sources.indexWhere((s) => s.id == source.id);
+if (i < 0) return;
+_sources[i] = VodSource(
+id: source.id,
+name: name,
+base: base,
+enabled: source.enabled,
+builtin: source.builtin,
+);
+await _persist();
+}
+
+Future<void> remove(VodSource source) async {
+_sources.removeWhere((s) => s.id == source.id);
+if (_sources.isEmpty) _sources = defaultSources();
+await _persist();
+}
+
+Future<void> restoreDefaults() async {
+_sources = defaultSources();
+await _persist();
+}
+}
+
+/// 一条影视。
+class VodItem {
+VodItem({
+required this.sourceId,
+required this.sourceName,
+required this.vodId,
+required this.name,
+this.pic = '',
+this.remarks = '',
+this.year = '',
+this.area = '',
+this.actor = '',
+this.director = '',
+this.cls = '',
+this.typeId = 0,
+this.typeId1 = 0,
+this.typeName = '',
+this.playFrom = '',
+this.playUrl = '',
+this.desc = '',
+});
+
+factory VodItem.fromJson(Map<String, dynamic> json) => VodItem(
+sourceId: (json['sourceId'] as String?) ?? '',
+sourceName: (json['sourceName'] as String?) ?? '',
+vodId: json['vodId'] is num? (json['vodId'] as num).toInt(): 0,
+name: (json['name'] as String?) ?? '',
+pic: (json['pic'] as String?) ?? '',
+remarks: (json['remarks'] as String?) ?? '',
+year: (json['year'] as String?) ?? '',
+area: (json['area'] as String?) ?? '',
+actor: (json['actor'] as String?) ?? '',
+director: (json['director'] as String?) ?? '',
+cls: (json['cls'] as String?) ?? '',
+typeId: json['typeId'] is num? (json['typeId'] as num).toInt(): 0,
+typeId1: json['typeId1'] is num? (json['typeId1'] as num).toInt(): 0,
+typeName: (json['typeName'] as String?) ?? '',
+playFrom: (json['playFrom'] as String?) ?? '',
+playUrl: (json['playUrl'] as String?) ?? '',
+desc: (json['desc'] as String?) ?? '',
+);
+
+/// 从采集接口的 list/detail 项构造。`typeNames` 为该源的分类表
+///（id → 名称），用于把叶子 type_id 翻译成中文名。
+factory VodItem.fromApi(
+VodSource source,
+Map<String, dynamic> json, {
+Map<int, String> typeNames = const {},
+}) {
+int asInt(dynamic v) => v is num? v.toInt(): int.tryParse('$v')?? 0;
+String str(dynamic v) => v == null ? '' : '$v';
+final typeId = asInt(json['type_id']);
+return VodItem(
+sourceId: source.id,
+sourceName: source.name,
+vodId: asInt(json['vod_id']),
+name: str(json['vod_name']).trim(),
+pic: str(json['vod_pic']).trim(),
+remarks: str(json['vod_remarks']).trim(),
+year: str(json['vod_year']).trim(),
+area: str(json['vod_area']).trim(),
+actor: str(json['vod_actor']).trim(),
+director: str(json['vod_director']).trim(),
+cls: str(json['vod_class']).trim(),
+typeId: typeId,
+typeId1: asInt(json['type_id_1']),
+typeName: typeNames[typeId]?? '',
+playFrom: str(json['vod_play_from']),
+playUrl: str(json['vod_play_url']),
+desc: str(json['vod_blurb']).isNotEmpty ? str(json['vod_blurb']) : str(json['vod_content']).trim(),
+);
+}
+
+final String sourceId;
+final String sourceName;
+final int vodId;
+final String name;
+final String pic;
+final String remarks;
+final String year;
+final String area;
+final String actor;
+final String director;
+
+/// 类型字符串，如 "喜剧,爱情"。
+final String cls;
+
+/// 叶子分类 id（如 6=动作片）；父分类 id（1=电影 2=剧集 3=综艺 4=动漫）。
+final int typeId;
+final int typeId1;
+final String typeName;
+final String playFrom;
+final String playUrl;
+final String desc;
+
+/// 收藏/历史里唯一标识同一条片子。
+String get key => '$sourceId:$vodId';
+
+/// 海报可能带 // 前缀或相对路径，补全成 https。
+String get picUrl {
+final p = pic.trim();
+if (p.isEmpty) return '';
+if (p.startsWith('http://') || p.startsWith('https://')) return p;
+if (p.startsWith('//')) return 'https:$p';
+return p;
+}
+
+/// 年份 + 地区，如 "2026 · 内地"。
+String get metaLine {
+final parts = [
+if (year.isNotEmpty) year,
+if (area.isNotEmpty) area,
+if (typeName.isNotEmpty) typeName,
+];
+return parts.join(' · ');
+}
+
+Map<String, dynamic> toJson() => {
+'sourceId': sourceId,
+'sourceName': sourceName,
+'vodId': vodId,
+'name': name,
+'pic': pic,
+'remarks': remarks,
+'year': year,
+'area': area,
+'actor': actor,
+'director': director,
+'cls': cls,
+'typeId': typeId,
+'typeId1': typeId1,
+'typeName': typeName,
+'playFrom': playFrom,
+'playUrl': playUrl,
+'desc': desc,
+};
+}
+
+/// 一集。
+class VodEpisode {
+const VodEpisode({required this.name, required this.url});
+
+final String name;
+final String url;
+}
+
+/// 一个播放线路（vod_play_from 里的一组）。
+class PlayGroup {
+const PlayGroup({required this.from, required this.episodes});
+
+final String from;
+final List<VodEpisode> episodes;
+}
+
+/// 把 "线路A$$$线路B" + "第01集\$url#第02集\$url$$$..." 解析成线路列表。
+List<PlayGroup> parsePlayGroups(String playFrom, String playUrl) {
+if (playUrl.trim().isEmpty) return const [];
+final froms = playFrom.isEmpty? ['默认']: playFrom.split('\$\$\$');
+final urlGroups = playUrl.split('\$\$\$');
+final groups = <PlayGroup>[];
+for (var i = 0; i < urlGroups.length; i++) {
+final from = i < froms.length && froms[i].trim().isNotEmpty
+? froms[i].trim()
+: '线路${i + 1}';
+final episodes = <VodEpisode>[];
+for (final part in urlGroups[i].split('#')) {
+final p = part.trim();
+if (p.isEmpty) continue;
+final dollar = p.indexOf('\$');
+if (dollar < 0) continue;
+final name = p.substring(0, dollar).trim();
+final url = p.substring(dollar + 1).trim();
+if (url.isEmpty) continue;
+episodes.add(
+VodEpisode(name: name.isEmpty? '第${episodes.length + 1}集': name, url: url),
+);
+}
+if (episodes.isNotEmpty) groups.add(PlayGroup(from: from, episodes: episodes));
+}
+return groups;
+}
+
+/// 标题归一化：去空格/标点/全半角差异，用于跨源去重。
+String normalizeTitle(String name) {
+return name
+.toLowerCase()
+.replaceAll(RegExp(r'[\s\-_·•:：,，。.!！?？()（）\[\]《》“”"'"'"']'), '')
+.replaceAll('：', '');
+}
+
+/// 分类表里的一项。
+class VodType {
+const VodType({required this.id, required this.pid, required this.name});
+
+final int id;
+final int pid;
+final String name;
+}
+
+/// 首页分类 tab：父分类 id（type_id_1）→ tab 名。运行时按各源分类表
+/// 的名称匹配，找不到就用默认映射（MacCMS 默认表通用）。
+const Map<String, int> homeCategoryParents = {
+'电影': 1,
+'剧集': 2,
+'综艺': 3,
+'动漫': 4,
+};
+
+final _m3u8InText = RegExp(r'https?://\S+?\.m3u8');
+
+/// 播放地址解析：直链 m3u8 原样返回；share 中转页则请求页面抠出第一个
+/// m3u8；抠不到返回原地址让播放器自己试（可能是 302 跳转）。
+Future<String> resolvePlayUrl(String url) async {
+if (url.contains('.m3u8')) return url;
+try {
+final text = await _getText(url, timeoutSeconds: 8);
+final m = _m3u8InText.firstMatch(text);
+if (m!= null) {
+return m.group(0)!.replaceAll(r'\/', '/').replaceAll(r'\u0026', '&');
+}
+} catch (_) {
+// 解析失败不致命：原样返回，让播放器试。
+}
+return url;
+}
+
+Future<String> _getText(String url, {int timeoutSeconds = 15}) async {
+final client = HttpClient();
+client.connectionTimeout = Duration(seconds: timeoutSeconds);
+try {
+final req = await client.getUrl(Uri.parse(url));
+req.headers.set('User-Agent', _browserUa);
+final resp = await req.close().timeout(Duration(seconds: timeoutSeconds));
+final body = await resp.transform(utf8.decoder).join();
+if (resp.statusCode!= 200) {
+throw HttpException('HTTP ${resp.statusCode}');
+}
+return body;
+} finally {
+client.close();
+}
+}
+
+/// 采集接口客户端。
+class VodApi {
+VodApi(this.sources);
+
+final SourceManager sources;
+
+/// 各源分类表缓存：sourceId → 叶子 id → 名称。
+final Map<String, Map<int, String>> _typeNames = {};
+
+/// 各源分类表缓存：sourceId → 全部类型。
+final Map<String, List<VodType>> _types = {};
+
+Future<Map<String, dynamic>> _getJson(VodSource source, String query) async {
+final text = await _getText(
+'${source.base}?$query',
+timeoutSeconds: 15,
+);
+final data = jsonDecode(text);
+if (data is! Map<String, dynamic>) throw const FormatException('非 JSON');
+if (data['code']!= 1) throw Exception("${data['msg'] ?? '接口错误'}");
+return data;
+}
+
+/// 取某源分类表（带缓存）。
+Future<List<VodType>> typesOf(VodSource source) async {
+final cached = _types[source.id];
+if (cached!= null) return cached;
+try {
+final data = await _getJson(source, 'ac=list');
+final list = ((data['class'] as List?) ?? const [])
+.whereType<Map<String, dynamic>>()
+.map(
+(c) => VodType(
+id: c['type_id'] is num
+? (c['type_id'] as num).toInt()
+: int.tryParse('${c['type_id']}')?? 0,
+pid: c['type_pid'] is num
+? (c['type_pid'] as num).toInt()
+: int.tryParse('${c['type_pid']}')?? 0,
+name: (c['type_name'] as String?) ?? '',
+),
+)
+.where((t) => t.id > 0 && t.name.isNotEmpty)
+.toList();
+_types[source.id] = list;
+_typeNames[source.id] = {for (final t in list) t.id: t.name};
+return list;
+} catch (_) {
+return const [];
+}
+}
+
+Map<int, String> typeNamesOf(String sourceId) =>
+_typeNames[sourceId]?? const {};
+
+/// 按名称在某源分类表里找叶子分类 id（片库类型筛选）。
+Future<int?> typeIdByName(VodSource source, String name) async {
+final types = await typesOf(source);
+for (final t in types) {
+if (t.name == name) return t.id;
+}
+return null;
+}
+
+List<VodItem> _parseList(VodSource source, Map<String, dynamic> data) {
+final names = typeNamesOf(source.id);
+final items = <VodItem>[];
+for (final raw in ((data['list'] as List?) ?? const [])) {
+if (raw is! Map<String, dynamic>) continue;
+final item = VodItem.fromApi(source, raw, typeNames: names);
+if (item.name.isEmpty || item.vodId == 0) continue;
+if (_looksAdult('${item.cls} ${item.typeName} ${item.name}')) continue;
+items.add(item);
+}
+return items;
+}
+
+/// 最新列表（单源单页）。
+Future<List<VodItem>> latest(VodSource source, {int page = 1}) async {
+await typesOf(source);
+final data = await _getJson(source, 'ac=videolist&pg=$page');
+return _parseList(source, data);
+}
+
+/// 跨源最新（去重，保留首次出现），用于首页。
+Future<List<VodItem>> latestMerged({int pagesPerSource = 2}) async {
+final enabled = sources.enabled;
+if (enabled.isEmpty) return const [];
+final futures = <Future<List<VodItem>>>[];
+for (final s in enabled) {
+for (var p = 1; p <= pagesPerSource; p++) {
+futures.add(latest(s, page: p).catchError((_) => <VodItem>[]));
+}
+}
+final results = await Future.wait(futures);
+final seen = <String>{};
+final merged = <VodItem>[];
+for (final list in results) {
+for (final item in list) {
+final key = normalizeTitle(item.name);
+if (key.isEmpty ||!seen.add(key)) continue;
+merged.add(item);
+}
+}
+return merged;
+}
+
+/// 跨源搜索（去重，保留首次出现）。
+Future<List<VodItem>> search(String keyword, {int page = 1}) async {
+final q = keyword.trim();
+if (q.isEmpty) return const [];
+final enabled = sources.enabled;
+if (enabled.isEmpty) return const [];
+final enc = Uri.encodeQueryComponent(q);
+final futures = enabled
+.map(
+(s) async {
+await typesOf(s);
+final data = await _getJson(
+s,
+'ac=videolist&wd=$enc&pg=$page',
+);
+return _parseList(s, data);
+},
+)
+.map((f) => f.catchError((_) => <VodItem>[]));
+final results = await Future.wait(futures);
+final seen = <String>{};
+final merged = <VodItem>[];
+for (final list in results) {
+for (final item in list) {
+final key = normalizeTitle(item.name);
+if (key.isEmpty ||!seen.add(key)) continue;
+merged.add(item);
+}
+}
+return merged;
+}
+
+/// 片库：按叶子分类名在各源分别取 t=分类 id 再合并；年份/地区在客户端过滤。
+Future<List<VodItem>> library({
+required String genreName,
+int page = 1,
+String year = '',
+String area = '',
+}) async {
+final enabled = sources.enabled;
+if (enabled.isEmpty) return const [];
+final futures = <Future<List<VodItem>>>[];
+for (final s in enabled) {
+futures.add(
+() async {
+final typeId = await typeIdByName(s, genreName);
+if (typeId == null) return <VodItem>[];
+final data = await _getJson(s, 'ac=videolist&t=$typeId&pg=$page');
+return _parseList(s, data);
+}().catchError((_) => <VodItem>[]),
+);
+}
+final results = await Future.wait(futures);
+final seen = <String>{};
+final merged = <VodItem>[];
+for (final list in results) {
+for (final item in list) {
+if (year.isNotEmpty && item.year!= year) continue;
+if (area.isNotEmpty &&!item.area.contains(area)) continue;
+final key = normalizeTitle(item.name);
+if (key.isEmpty ||!seen.add(key)) continue;
+merged.add(item);
+}
+}
+return merged;
+}
+
+/// 详情（单源）。
+Future<VodItem> detail(VodSource source, int vodId) async {
+await typesOf(source);
+final data = await _getJson(source, 'ac=detail&ids=$vodId');
+final list = ((data['list'] as List?) ?? const []);
+if (list.isEmpty || list.first is! Map<String, dynamic>) {
+throw Exception('详情为空');
+}
+return VodItem.fromApi(
+source,
+list.first as Map<String, dynamic>,
+typeNames: typeNamesOf(source.id),
+);
+}
+
+/// 同名片子在其他启用源里的详情（用于详情页换源）。
+Future<List<VodItem>> sameTitleElsewhere(VodItem item) async {
+final others = sources.enabled
+.where((s) => s.id!= item.sourceId)
+.toList();
+if (others.isEmpty) return const [];
+final enc = Uri.encodeQueryComponent(item.name);
+final futures = others.map((s) async {
+try {
+final data = await _getJson(s, 'ac=videolist&wd=$enc&pg=1');
+final list = _parseList(s, data);
+for (final cand in list) {
+if (normalizeTitle(cand.name) == normalizeTitle(item.name)) {
+return await detail(s, cand.vodId);
+}
+}
+} catch (_) {
+// 某个源失败不影响其他源。
+}
+return null;
+});
+final results = await Future.wait(futures);
+return results.whereType<VodItem>().toList();
+}
+}
