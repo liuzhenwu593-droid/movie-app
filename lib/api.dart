@@ -134,7 +134,7 @@ if (_sources.isEmpty) _sources = defaultSources();
 static const _key = 'vod_sources_v1';
 
 final SharedPreferences _prefs;
-late List<VodSource> _sources;
+List<VodSource> _sources = [];
 
 static Future<SourceManager> load() async {
 return SourceManager._(await SharedPreferences.getInstance());
