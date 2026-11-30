@@ -478,6 +478,12 @@ VodApi(this.sources);
 
 final SourceManager sources;
 
+/// 最近一次首页合并拉取记下的失败：失败的源数量 + 第一个报错
+/// （含源名与异常类型/信息）。latestMerged 仍把单源失败吞成空列表，
+/// 只记下来供首页空态展示，不改变拉取逻辑。
+int lastMergedFailedSources = 0;
+String? lastMergedError;
+
 /// 各源分类表缓存：sourceId → 叶子 id → 名称。
 final Map<String, Map<int, String>> _typeNames = {};
 
@@ -560,13 +566,21 @@ return _parseList(source, data);
 Future<List<VodItem>> latestMerged({int pagesPerSource = 2}) async {
 final enabled = sources.enabled;
 if (enabled.isEmpty) return const [];
+lastMergedFailedSources = 0;
+lastMergedError = null;
+final failedSources = <String>{};
 final futures = <Future<List<VodItem>>>[];
 for (final s in enabled) {
 for (var p = 1; p <= pagesPerSource; p++) {
-futures.add(latest(s, page: p).catchError((_) => <VodItem>[]));
+futures.add(latest(s, page: p).catchError((e) {
+failedSources.add(s.id);
+lastMergedError ??= '${s.name}：$e';
+return <VodItem>[];
+}));
 }
 }
 final results = await Future.wait(futures);
+lastMergedFailedSources = failedSources.length;
 final seen = <String>{};
 final merged = <VodItem>[];
 for (final list in results) {

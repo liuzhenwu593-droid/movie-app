@@ -114,6 +114,24 @@ class _HomePageState extends State<HomePage> {
       final items = await widget.api.latestMerged(pagesPerSource: 2);
       await _resolveParentIds();
       if (!mounted) return;
+      if (items.isEmpty && widget.sources.enabled.isNotEmpty) {
+        // 全部源都拉失败时 merged 是空列表：别画空白页，
+        // 走已有的报错 UI（文案 + 重试按钮），把真实原因露出来。
+        var detail = widget.api.lastMergedError;
+        if (detail != null && detail.length > 120) {
+          detail = '${detail.substring(0, 120)}…';
+        }
+        final total = widget.sources.enabled.length;
+        setState(() {
+          _all = items;
+          _loading = false;
+          _categoryPage = 2;
+          _error = detail == null
+              ? '$total 个源都没拉到数据，请检查网络后重试'
+              : '$total 个源都没拉到数据：$detail';
+        });
+        return;
+      }
       setState(() {
         _all = items;
         _loading = false;
