@@ -124,7 +124,14 @@ class _SourcesPageState extends State<SourcesPage> {
         builder: (context, _) {
           final sources = widget.sources.sources;
           return ListView.separated(
-            padding: const EdgeInsets.all(12),
+            padding: EdgeInsets.fromLTRB(
+              12,
+              12,
+              12,
+              // 显式 padding 会覆盖 ScrollView 自动的 MediaQuery 内边距，
+              // 底部要手动补上系统导航栏高度，否则最后一行会被手势条盖住。
+              12 + MediaQuery.paddingOf(context).bottom,
+            ),
             itemCount: sources.length,
             separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (context, i) {
@@ -184,10 +191,17 @@ class _SourcesPageState extends State<SourcesPage> {
           );
         },
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => _showEdit(),
-        tooltip: '添加源',
-        child: const Icon(Icons.add),
+      floatingActionButton: Padding(
+        // Scaffold 不给 FAB 加系统导航栏内边距，底部手动垫高，
+        // 否则按钮下半部分会被手势条盖住。
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.paddingOf(context).bottom,
+        ),
+        child: FloatingActionButton(
+          onPressed: () => _showEdit(),
+          tooltip: '添加源',
+          child: const Icon(Icons.add),
+        ),
       ),
     );
   }

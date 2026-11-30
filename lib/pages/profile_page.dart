@@ -38,7 +38,14 @@ class ProfilePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 16, 12, 24),
+      padding: EdgeInsets.fromLTRB(
+        12,
+        16,
+        12,
+        // 显式 padding 会覆盖 ScrollView 自动的 MediaQuery 内边距，
+        // 底部手动补上系统导航栏高度（在 tab 里为 0，不影响现有布局）。
+        24 + MediaQuery.paddingOf(context).bottom,
+      ),
       children: [
         Row(
           children: [

@@ -79,7 +79,14 @@ class DownloadsPage extends StatelessWidget {
             return const Center(child: Text('暂无下载\n在详情页点“下载”保存剧集到本机'));
           }
           return ListView.separated(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+            padding: EdgeInsets.fromLTRB(
+              12,
+              8,
+              12,
+              // 显式 padding 会覆盖 ScrollView 自动的 MediaQuery 内边距，
+              // 底部要手动补上系统导航栏高度，否则最后一行会被手势条盖住。
+              24 + MediaQuery.paddingOf(context).bottom,
+            ),
             itemCount: items.length,
             separatorBuilder: (_, _) => const Divider(height: 1),
             itemBuilder: (context, i) {

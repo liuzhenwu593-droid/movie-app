@@ -87,7 +87,14 @@ class _FavoritesPageState extends State<FavoritesPage>
           return const Center(child: Text('还没有收藏，看到喜欢的点右上角星标'));
         }
         return GridView.builder(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.fromLTRB(
+            12,
+            12,
+            12,
+            // 显式 padding 会覆盖 ScrollView 自动的 MediaQuery 内边距，
+            // 底部手动补上系统导航栏高度（在 tab 里为 0，不影响现有布局）。
+            12 + MediaQuery.paddingOf(context).bottom,
+          ),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 3,
             mainAxisSpacing: 12,
@@ -114,7 +121,14 @@ class _FavoritesPageState extends State<FavoritesPage>
           return const Center(child: Text('还没有观看记录'));
         }
         return ListView.separated(
-          padding: const EdgeInsets.all(12),
+          padding: EdgeInsets.fromLTRB(
+            12,
+            12,
+            12,
+            // 显式 padding 会覆盖 ScrollView 自动的 MediaQuery 内边距，
+            // 底部手动补上系统导航栏高度（在 tab 里为 0，不影响现有布局）。
+            12 + MediaQuery.paddingOf(context).bottom,
+          ),
           itemCount: entries.length,
           separatorBuilder: (_, _) => const Divider(height: 1),
           itemBuilder: (context, i) {

@@ -183,7 +183,14 @@ class _SearchPageState extends State<SearchPage> {
       return const Center(child: Text('没找到，换个关键词试试'));
     }
     return GridView.builder(
-      padding: const EdgeInsets.all(12),
+      padding: EdgeInsets.fromLTRB(
+        12,
+        12,
+        12,
+        // 显式 padding 会覆盖 ScrollView 自动的 MediaQuery 内边距，
+        // 底部要手动补上系统导航栏高度，否则最后一行会被手势条盖住。
+        12 + MediaQuery.paddingOf(context).bottom,
+      ),
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 3,
         mainAxisSpacing: 12,
@@ -201,7 +208,14 @@ class _SearchPageState extends State<SearchPage> {
 
   Widget _buildHot() {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
+      padding: EdgeInsets.fromLTRB(
+        12,
+        8,
+        12,
+        // 显式 padding 会覆盖 ScrollView 自动的 MediaQuery 内边距，
+        // 底部要手动补上系统导航栏高度，否则最下面会被手势条盖住。
+        16 + MediaQuery.paddingOf(context).bottom,
+      ),
       children: [
         Row(
           children: [

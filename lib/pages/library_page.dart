@@ -236,7 +236,14 @@ class _LibraryPageState extends State<LibraryPage> {
     }
     return GridView.builder(
       controller: _scroll,
-      padding: const EdgeInsets.all(12),
+      padding: EdgeInsets.fromLTRB(
+        12,
+        12,
+        12,
+        // 显式 padding 会覆盖 ScrollView 自动的 MediaQuery 内边距，
+        // 底部要手动补上系统导航栏高度，否则最后一行会被手势条盖住。
+        12 + MediaQuery.paddingOf(context).bottom,
+      ),
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 3,
         mainAxisSpacing: 12,

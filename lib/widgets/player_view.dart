@@ -1128,7 +1128,14 @@ class _TopBar extends StatelessWidget {
           colors: [Colors.black54, Colors.transparent],
         ),
       ),
-      padding: const EdgeInsets.fromLTRB(4, 8, 4, 20),
+      padding: EdgeInsets.fromLTRB(
+        4,
+        // 竖屏时播放器顶到屏幕顶边（详情页 SafeArea 只包了底部），
+        // 顶部要手动避开状态栏；全屏时外层已有 SafeArea，取到的 top 为 0。
+        8 + MediaQuery.paddingOf(context).top,
+        4,
+        20,
+      ),
       child: Row(
         children: [
           IconButton(
