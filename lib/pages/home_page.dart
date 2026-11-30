@@ -117,10 +117,9 @@ class _HomePageState extends State<HomePage> {
       if (items.isEmpty && widget.sources.enabled.isNotEmpty) {
         // 全部源都拉失败时 merged 是空列表：别画空白页，
         // 走已有的报错 UI（文案 + 重试按钮），把真实原因露出来。
-        var detail = widget.api.lastMergedError;
-        if (detail != null && detail.length > 120) {
-          detail = '${detail.substring(0, 120)}…';
-        }
+        // 报错原文照单全放（异常类型 + 信息）：这行字就是定位原因的依据，
+        // 报错 UI 的 Text 会自动换行，不截断。
+        final detail = widget.api.lastMergedError;
         final total = widget.sources.enabled.length;
         setState(() {
           _all = items;

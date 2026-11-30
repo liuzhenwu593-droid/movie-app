@@ -48,12 +48,16 @@ const _adultKeywords = [
 '写真',
 '巨乳',
 '强奸',
-'av',
 ];
+
+/// 'av' 只按独立单词匹配（Avatar / Avengers / Travel / Java 这类词里的
+/// av 子串不算）；中文关键词仍按子串匹配。
+final _avWord = RegExp(r'\bav\b');
 
 bool _looksAdult(String text) {
 final t = text.toLowerCase();
-return _adultKeywords.any((k) => t.contains(k.toLowerCase()));
+if (_adultKeywords.any((k) => t.contains(k.toLowerCase()))) return true;
+return _avWord.hasMatch(t);
 }
 
 /// 一个资源站。
