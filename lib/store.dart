@@ -32,6 +32,14 @@ class FavoritesStore extends ChangeNotifier {
     return FavoritesStore._(await SharedPreferences.getInstance());
   }
 
+  /// Empty in-memory instance, used only when the platform prefs store
+  /// is unavailable so startup can still proceed with defaults.
+  static Future<FavoritesStore> empty() async {
+    // ignore: invalid_use_of_visible_for_testing_member
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    return FavoritesStore._(await SharedPreferences.getInstance());
+  }
+
   List<VodItem> get items => List.unmodifiable(_items);
 
   bool isFavorite(String key) => _items.any((v) => v.key == key);
@@ -151,6 +159,14 @@ class WatchStore extends ChangeNotifier {
     return WatchStore._(await SharedPreferences.getInstance());
   }
 
+  /// Empty in-memory instance, used only when the platform prefs store
+  /// is unavailable so startup can still proceed with defaults.
+  static Future<WatchStore> empty() async {
+    // ignore: invalid_use_of_visible_for_testing_member
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    return WatchStore._(await SharedPreferences.getInstance());
+  }
+
   List<WatchEntry> get entries => List.unmodifiable(_entries);
 
   List<WatchEntry> get continueWatching =>
@@ -236,6 +252,14 @@ class SearchHistoryStore extends ChangeNotifier {
   final List<String> _items = [];
 
   static Future<SearchHistoryStore> load() async {
+    return SearchHistoryStore._(await SharedPreferences.getInstance());
+  }
+
+  /// Empty in-memory instance, used only when the platform prefs store
+  /// is unavailable so startup can still proceed with defaults.
+  static Future<SearchHistoryStore> empty() async {
+    // ignore: invalid_use_of_visible_for_testing_member
+    SharedPreferences.setMockInitialValues(<String, Object>{});
     return SearchHistoryStore._(await SharedPreferences.getInstance());
   }
 

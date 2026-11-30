@@ -284,6 +284,14 @@ class DownloadManager extends ChangeNotifier {
     return DownloadManager._(await SharedPreferences.getInstance());
   }
 
+  /// Empty in-memory instance, used only when the platform prefs store
+  /// is unavailable so startup can still proceed with defaults.
+  static Future<DownloadManager> empty() async {
+    // ignore: invalid_use_of_visible_for_testing_member
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    return DownloadManager._(await SharedPreferences.getInstance());
+  }
+
   List<DownloadItem> get items => List.unmodifiable(_items);
 
   bool get isBusy => _active;

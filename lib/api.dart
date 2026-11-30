@@ -140,6 +140,14 @@ static Future<SourceManager> load() async {
 return SourceManager._(await SharedPreferences.getInstance());
 }
 
+/// Empty in-memory instance, used only when the platform prefs store
+/// is unavailable so startup can still proceed with defaults.
+static Future<SourceManager> empty() async {
+// ignore: invalid_use_of_visible_for_testing_member
+SharedPreferences.setMockInitialValues(<String, Object>{});
+return SourceManager._(await SharedPreferences.getInstance());
+}
+
 List<VodSource> get sources => List.unmodifiable(_sources);
 List<VodSource> get enabled => _sources.where((s) => s.enabled).toList();
 

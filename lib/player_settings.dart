@@ -62,6 +62,14 @@ class PlayerSettings extends ChangeNotifier {
     return PlayerSettings._(await SharedPreferences.getInstance());
   }
 
+  /// Empty in-memory instance, used only when the platform prefs store
+  /// is unavailable so startup can still proceed with defaults.
+  static Future<PlayerSettings> empty() async {
+    // ignore: invalid_use_of_visible_for_testing_member
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    return PlayerSettings._(await SharedPreferences.getInstance());
+  }
+
   PlayerAspect get aspect => _aspect;
   double get longPressSpeed => _longPressSpeed;
   bool get autoRotate => _autoRotate;
