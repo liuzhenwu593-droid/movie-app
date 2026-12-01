@@ -790,6 +790,11 @@ client.close();
 }
 }
 
+/// 通用页面抓取：走与 _getText 相同的 HttpClient（DoH 连接工厂 +
+/// 浏览器 UA + 15s 超时），供豆瓣榜单这类非 MacCMS 页面使用。
+Future<String> fetchUrlText(String url, {int timeoutSeconds = 15}) =>
+    _getText(url, timeoutSeconds: timeoutSeconds);
+
 /// 采集接口客户端。
 class VodApi {
 VodApi(this.sources);

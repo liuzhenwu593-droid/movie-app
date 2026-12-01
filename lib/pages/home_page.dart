@@ -15,6 +15,7 @@ import '../player_settings.dart';
 import '../store.dart';
 import '../widgets.dart';
 import 'detail_page.dart';
+import 'douban_page.dart';
 import 'library_page.dart';
 import 'search_page.dart';
 
@@ -205,6 +206,21 @@ class _HomePageState extends State<HomePage> {
           downloads: widget.downloads,
           searchHistory: widget.searchHistory,
           initialGenre: genre,
+        ),
+      ),
+    );
+  }
+
+  void _openDouban() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => DoubanPage(
+          api: widget.api,
+          favorites: widget.favorites,
+          watch: widget.watch,
+          settings: widget.settings,
+          downloads: widget.downloads,
+          searchHistory: widget.searchHistory,
         ),
       ),
     );
@@ -512,6 +528,12 @@ class _HomePageState extends State<HomePage> {
                 onTap: () {
                   if (banner.isNotEmpty) _openDetail(banner.first);
                 },
+              ),
+              const SizedBox(width: 24),
+              _QuickEntry(
+                icon: Icons.leaderboard_outlined,
+                label: '豆瓣榜单',
+                onTap: _openDouban,
               ),
             ],
           ),
