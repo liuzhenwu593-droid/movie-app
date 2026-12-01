@@ -464,10 +464,49 @@ return url;
 /// DoH 解析结果只做内存缓存（5 分钟）。安全底线：TLS 校验绝不放宽——
 /// SecureSocket.secure 用原始域名做 SNI 与证书校验，DoH 答案错了会在证书
 /// 校验处直接失败，不会接受错的证书。
-const _dohProviders = [
-'https://cloudflare-dns.com/dns-query',
-'https://dns.google/resolve',
+///
+/// 0.2.9 关键修正：DoH 提供方域名本身（cloudflare-dns.com / dns.google）
+/// 在用户手机上也解析失败，DoH-by-hostname 已死。DoH 查询改走 IP 直连：
+/// 按 IP 拨号、SNI 用提供方域名，全程不经过系统 DNS。
+/// 上游顺序：Cloudflare（JSON）→ Google（JSON，接口在 /resolve）→
+/// 阿里云（dns.alidns.com，二进制 wireformat，见 RFC 8484）。
+class _DohUpstream {
+const _DohUpstream({
+required this.ip,
+required this.host,
+required this.json,
+});
+
+/// 拨号目标 IP（直连用，不查 DNS）。
+final String ip;
+
+/// 提供方域名：URL 主机名 + TLS SNI + 证书校验名。
+final String host;
+
+/// true: dns-json 接口；false: 二进制 wireformat（?dns=base64url）。
+final bool json;
+
+String queryUrl(String name) {
+if (json) {
+final path = host == 'dns.google' ? '/resolve' : '/dns-query';
+return 'https://$host$path?name=${Uri.encodeQueryComponent(name)}&type=A';
+}
+final packet = buildDnsQueryPacket(name);
+final b64 = base64Url.encode(packet).replaceAll('=', '');
+return 'https://$host/dns-query?dns=$b64';
+}
+}
+
+const _dohUpstreams = <_DohUpstream>[
+_DohUpstream(ip: '1.1.1.1', host: 'cloudflare-dns.com', json: true),
+_DohUpstream(ip: '8.8.8.8', host: 'dns.google', json: true),
+_DohUpstream(ip: '223.5.5.5', host: 'dns.alidns.com', json: false),
 ];
+
+/// DoH 提供方域名 → 直连 IP。
+final Map<String, String> _dohIpByHost = {
+for (final p in _dohUpstreams) p.host: p.ip,
+};
 
 class _DohCacheEntry {
 _DohCacheEntry(this.ip, this.expires);
@@ -500,28 +539,170 @@ return target.endsWith('.') ? target.substring(0, target.length - 1) : target;
 return null;
 }
 
-Future<String> _dohQuery(String base, String host, {int depth = 0}) async {
-// 注意：这里用全新 plain HttpClient，不挂 connectionFactory——
-// DoH 域名（cloudflare-dns.com / dns.google）不被屏蔽、走系统 DNS 即可，
-// 挂了自定义 factory 会递归进 DoH。
+/// 纯函数（可单测）：构造一个标准 DNS A 记录查询报文（RD 置位）。
+/// 头 12 字节：ID 0x1234、flags 0x0100、QDCOUNT 1、其余 0；
+/// 随后 QNAME 按 label 切分、QTYPE 1（A）、QCLASS 1（IN）。
+List<int> buildDnsQueryPacket(String host) {
+final bytes = <int>[];
+void u16(int v) {
+bytes.add((v >> 8) & 0xFF);
+bytes.add(v & 0xFF);
+}
+
+u16(0x1234);
+u16(0x0100);
+u16(1);
+u16(0);
+u16(0);
+u16(0);
+for (final label in host.split('.')) {
+final encoded = utf8.encode(label);
+bytes.add(encoded.length);
+bytes.addAll(encoded);
+}
+bytes.add(0);
+u16(1); // QTYPE A
+u16(1); // QCLASS IN
+return bytes;
+}
+
+/// 二进制 DNS 回答的解析结果：A 记录 IP 列表 + CNAME 目标（若有）。
+class DnsResponse {
+const DnsResponse({this.ips = const [], this.cname});
+
+final List<String> ips;
+final String? cname;
+}
+
+int _dnsU16(List<int> bytes, int offset) =>
+(bytes[offset] << 8) | bytes[offset + 1];
+
+/// 纯函数（可单测）：读 DNS 报文里的域名，处理 0xC0xx 压缩指针。
+/// 返回（域名，不含结尾点；该域名在报文里实际占用的下一个字节偏移）。
+/// 指针跳转最多跟 10 次防循环。
+(String, int) _readDnsName(List<int> bytes, int offset) {
+final labels = <String>[];
+var pos = offset;
+var next = -1;
+var jumps = 0;
+while (true) {
+if (pos >= bytes.length) {
+throw const FormatException('DNS 域名越界');
+}
+final len = bytes[pos];
+if (len == 0) {
+pos++;
+break;
+}
+if ((len & 0xC0) == 0xC0) {
+if (pos + 1 >= bytes.length) {
+throw const FormatException('DNS 指针越界');
+}
+if (++jumps > 10) throw const FormatException('DNS 指针循环');
+if (next < 0) next = pos + 2;
+pos = ((len & 0x3F) << 8) | bytes[pos + 1];
+continue;
+}
+final end = pos + 1 + len;
+if (end > bytes.length) {
+throw const FormatException('DNS label 越界');
+}
+labels.add(utf8.decode(bytes.sublist(pos + 1, end)));
+pos = end;
+}
+return (labels.join('.'), next >= 0 ? next : pos);
+}
+
+/// 纯函数（可单测）：解析二进制 DNS 回答报文，抽出 A 记录 IP 与 CNAME
+/// 目标。只读 answer 区（ANCOUNT 条），忽略 additional 区（如 OPT 记录）；
+/// RCODE 非 0 抛错。
+DnsResponse parseDnsResponse(List<int> bytes) {
+if (bytes.length < 12) throw const FormatException('DNS 报文过短');
+final rcode = bytes[3] & 0x0F;
+if (rcode != 0) throw Exception('DNS RCODE $rcode');
+final qdcount = _dnsU16(bytes, 4);
+final ancount = _dnsU16(bytes, 6);
+var offset = 12;
+for (var i = 0; i < qdcount; i++) {
+final (_, next) = _readDnsName(bytes, offset);
+offset = next + 4; // QTYPE + QCLASS
+}
+final ips = <String>[];
+String? cname;
+for (var i = 0; i < ancount; i++) {
+final (_, next) = _readDnsName(bytes, offset);
+offset = next;
+if (offset + 10 > bytes.length) break;
+final type = _dnsU16(bytes, offset);
+final rdlen = _dnsU16(bytes, offset + 8);
+offset += 10;
+if (offset + rdlen > bytes.length) break;
+if (type == 1 && rdlen == 4) {
+ips.add(bytes.sublist(offset, offset + 4).join('.'));
+} else if (type == 5 && cname == null) {
+final (name, _) = _readDnsName(bytes, offset);
+if (name.isNotEmpty) cname = name;
+}
+offset += rdlen;
+}
+return DnsResponse(ips: ips, cname: cname);
+}
+
+/// DoH 客户端专用连接工厂：按提供方 IP 直连，不走系统 DNS（DoH 域名本身
+/// 在用户手机上解析失败），TLS 用提供方域名做 SNI 与证书校验。
+/// 绝不走 _dohConnectionFactory——那会递归进 DoH 解析。
+Future<ConnectionTask<Socket>> _dohIpConnectionFactory(
+Uri url,
+String? proxyHost,
+int? proxyPort,
+) async {
+final ip = _dohIpByHost[url.host];
+Future<Socket> connect() async {
+if (ip == null) {
+// 未知的 DoH 域名：走正常连接（不应发生）。
+if (url.isScheme('https')) {
+return SecureSocket.connect(url.host, url.port);
+}
+return Socket.connect(url.host, url.port);
+}
+final raw = await Socket.connect(ip, url.port);
+if (url.isScheme('https')) {
+return SecureSocket.secure(raw, host: url.host);
+}
+return raw;
+}
+
+return ConnectionTask.fromSocket(connect(), () {});
+}
+
+Future<String> _dohQuery(_DohUpstream upstream, String host, {int depth = 0}) async {
 final client = HttpClient();
 client.connectionTimeout = const Duration(seconds: 5);
+client.connectionFactory = _dohIpConnectionFactory;
 try {
-final uri = Uri.parse(
-'$base?name=${Uri.encodeQueryComponent(host)}&type=A',
-);
+final uri = Uri.parse(upstream.queryUrl(host));
 final req = await client.getUrl(uri);
-req.headers.set('Accept', 'application/dns-json');
+if (upstream.json) req.headers.set('Accept', 'application/dns-json');
 final resp = await req.close().timeout(const Duration(seconds: 5));
-final body = await resp.transform(utf8.decoder).join();
 if (resp.statusCode != 200) throw HttpException('DoH HTTP ${resp.statusCode}');
+if (upstream.json) {
+final body = await resp.transform(utf8.decoder).join();
 final data = jsonDecode(body);
 if (data is! Map<String, dynamic>) throw const FormatException('DoH 非 JSON');
 if (data['Status'] != 0) throw Exception("DoH Status ${data['Status']}");
 final ips = dohARecords(data);
 if (ips.isNotEmpty) return ips.first;
 final cname = dohCnameTarget(data);
-if (cname != null && depth < 3) return _dohQuery(base, cname, depth: depth + 1);
+if (cname != null && depth < 3) return await _dohQuery(upstream, cname, depth: depth + 1);
+throw Exception('DoH 无 A 记录：$host');
+}
+final chunks = await resp.toList();
+final bytes = chunks.expand((c) => c).toList();
+final result = parseDnsResponse(bytes);
+if (result.ips.isNotEmpty) return result.ips.first;
+if (result.cname != null && depth < 3) {
+return await _dohQuery(upstream, result.cname!, depth: depth + 1);
+}
 throw Exception('DoH 无 A 记录：$host');
 } finally {
 client.close();
@@ -533,16 +714,16 @@ final now = DateTime.now();
 final cached = _dohCache[host];
 if (cached != null && now.isBefore(cached.expires)) return cached.ip;
 Object? lastError;
-for (final base in _dohProviders) {
+for (final upstream in _dohUpstreams) {
 try {
-final ip = await _dohQuery(base, host);
+final ip = await _dohQuery(upstream, host);
 _dohCache[host] = _DohCacheEntry(ip, now.add(const Duration(minutes: 5)));
 return ip;
 } catch (e) {
 lastError = e;
 }
 }
-throw lastError!;
+throw Exception('DoH: cloudflare/google/alidns 均失败（$host）：$lastError');
 }
 
 bool _isDnsFailure(SocketException e) {
@@ -555,6 +736,7 @@ return e.message.contains('Failed host lookup');
 /// SNI 与证书校验（绝不放宽校验）；http 直接连 IP。
 /// 注意：HttpClient 不会再对工厂返回的 socket 做 TLS 升级，https 必须由
 /// 工厂自己返回已加密的 socket（默认工厂走 SecureSocket.startConnect）。
+/// 报错分阶段加前缀供诊断：DoH 解析失败带 `DoH:`，按 IP 直连失败带 `直连:`。
 Future<ConnectionTask<Socket>> _dohConnectionFactory(
 Uri url,
 String? proxyHost,
@@ -576,11 +758,15 @@ return await Socket.connect(url.host, url.port);
 } on SocketException catch (e) {
 if (!_isDnsFailure(e)) rethrow;
 final ip = await _resolveViaDoh(url.host);
+try {
 final raw = await Socket.connect(ip, url.port);
 if (isSecure) {
 return await SecureSocket.secure(raw, host: url.host);
 }
 return raw;
+} on SocketException catch (e) {
+throw Exception('直连: $e');
+}
 }
 }
 return ConnectionTask.fromSocket(connect(), () {});
