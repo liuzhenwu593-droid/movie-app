@@ -277,7 +277,15 @@ class _HomePageState extends State<HomePage> {
     final placeholder = placeholders[_placeholderIndex % placeholders.length];
     return RefreshIndicator(
       onRefresh: _load,
-      child: CustomScrollView(
+      // CustomScrollView 不像 ListView 会自动避开 MediaQuery 遮挡
+      // （框架文档原话），搜索栏会被状态栏盖住：这里用 SafeArea
+      // 在顶上垫出状态栏高度。只垫顶上，底部交给底栏。
+      child: SafeArea(
+        top: true,
+        bottom: false,
+        left: false,
+        right: false,
+        child: CustomScrollView(
         slivers: [
           SliverToBoxAdapter(
             child: Padding(
@@ -386,6 +394,7 @@ class _HomePageState extends State<HomePage> {
           else
             ..._buildCategoryGrid(),
         ],
+        ),
       ),
     );
   }

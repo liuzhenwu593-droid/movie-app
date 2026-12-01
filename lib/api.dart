@@ -494,15 +494,39 @@ final Map<String, Map<int, String>> _typeNames = {};
 /// 各源分类表缓存：sourceId → 全部类型。
 final Map<String, List<VodType>> _types = {};
 
+/// 备用接口域名：主域名在用户手机上 DNS 解析失败时换备用域名重试
+/// （同一源，不同主机，均已实测存活）。暴风暂无已知备用域名。
+static const Map<String, List<String>> _fallbackBases = {
+'lz': ['https://cj.lzcaiji.com/api.php/provide/vod/'],
+'ff': ['https://api.ffzyapi.com/api.php/provide/vod/'],
+'zd': ['https://zuidazy.me/api.php/provide/vod/'],
+'wj': ['https://api.wujinapi.me/api.php/provide/vod/'],
+'sn': ['https://suoniapi.com/api.php/provide/vod/'],
+};
+
 Future<Map<String, dynamic>> _getJson(VodSource source, String query) async {
+// 主域名失败（DNS 解析失败、超时、HTTP 错、接口报错）就换备用域名重试，
+// 全部失败才抛最后一次的异常。用户自加的源没有备用域名，只试自身。
+final candidates = <String>[
+source.base,
+...(_fallbackBases[source.id] ?? const <String>[]),
+];
+Object? lastError;
+for (final base in candidates) {
+try {
 final text = await _getText(
-'${source.base}?$query',
+'$base?$query',
 timeoutSeconds: 15,
 );
 final data = jsonDecode(text);
 if (data is! Map<String, dynamic>) throw const FormatException('非 JSON');
-if (data['code']!= 1) throw Exception("${data['msg'] ?? '接口错误'}");
+if (data['code'] != 1) throw Exception("${data['msg'] ?? '接口错误'}");
 return data;
+} catch (e) {
+lastError = e;
+}
+}
+throw lastError!;
 }
 
 /// 取某源分类表（带缓存）。

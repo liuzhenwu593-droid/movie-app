@@ -1,7 +1,7 @@
 name: movie
 description: "影视聚合 — 资源站接口版（MacCMS 采集接口，多源聚合）"
 publish_to: "none"
-version: 0.2.6+8
+version: 0.2.7+9
 
 environment:
   sdk: ^3.9.0

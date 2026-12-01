@@ -40,7 +40,9 @@ class ProfilePage extends StatelessWidget {
     return ListView(
       padding: EdgeInsets.fromLTRB(
         12,
-        16,
+        // 显式 padding 会覆盖 ListView 自动的 MediaQuery 内边距，
+        // 顶部要手动补上状态栏高度，否则第一行会被状态栏盖住。
+        16 + MediaQuery.paddingOf(context).top,
         12,
         // 显式 padding 会覆盖 ScrollView 自动的 MediaQuery 内边距，
         // 底部手动补上系统导航栏高度（在 tab 里为 0，不影响现有布局）。
