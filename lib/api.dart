@@ -459,9 +459,137 @@ ParseLog.add('解析 $url', '失败：$e');
 return url;
 }
 
+/// DoH 兜底：用户手机上系统 DNS 解析不到资源站域名时（挂 VPN 与不挂都失败，
+/// MoonTVPlus 能刷说明不是源的问题），改走 DNS-over-HTTPS 解析再按 IP 直连。
+/// DoH 解析结果只做内存缓存（5 分钟）。安全底线：TLS 校验绝不放宽——
+/// SecureSocket.secure 用原始域名做 SNI 与证书校验，DoH 答案错了会在证书
+/// 校验处直接失败，不会接受错的证书。
+const _dohProviders = [
+'https://cloudflare-dns.com/dns-query',
+'https://dns.google/resolve',
+];
+
+class _DohCacheEntry {
+_DohCacheEntry(this.ip, this.expires);
+final String ip;
+final DateTime expires;
+}
+
+final Map<String, _DohCacheEntry> _dohCache = {};
+
+/// 纯函数（可单测）：从 dns-json 回答里抽出全部 A 记录 IP。
+List<String> dohARecords(Map<String, dynamic> json) {
+final answers = (json['Answer'] as List?) ?? const [];
+final ips = <String>[];
+for (final a in answers.whereType<Map<String, dynamic>>()) {
+if (a['type'] == 1 && a['data'] is String) ips.add(a['data'] as String);
+}
+return ips;
+}
+
+/// 纯函数（可单测）：从 dns-json 回答里抽出 CNAME 目标（无 A 记录时跟进查询）。
+String? dohCnameTarget(Map<String, dynamic> json) {
+final answers = (json['Answer'] as List?) ?? const [];
+for (final a in answers.whereType<Map<String, dynamic>>()) {
+if (a['type'] == 5 && a['data'] is String) {
+final target = (a['data'] as String).trim();
+if (target.isEmpty) return null;
+return target.endsWith('.') ? target.substring(0, target.length - 1) : target;
+}
+}
+return null;
+}
+
+Future<String> _dohQuery(String base, String host, {int depth = 0}) async {
+// 注意：这里用全新 plain HttpClient，不挂 connectionFactory——
+// DoH 域名（cloudflare-dns.com / dns.google）不被屏蔽、走系统 DNS 即可，
+// 挂了自定义 factory 会递归进 DoH。
+final client = HttpClient();
+client.connectionTimeout = const Duration(seconds: 5);
+try {
+final uri = Uri.parse(
+'$base?name=${Uri.encodeQueryComponent(host)}&type=A',
+);
+final req = await client.getUrl(uri);
+req.headers.set('Accept', 'application/dns-json');
+final resp = await req.close().timeout(const Duration(seconds: 5));
+final body = await resp.transform(utf8.decoder).join();
+if (resp.statusCode != 200) throw HttpException('DoH HTTP ${resp.statusCode}');
+final data = jsonDecode(body);
+if (data is! Map<String, dynamic>) throw const FormatException('DoH 非 JSON');
+if (data['Status'] != 0) throw Exception("DoH Status ${data['Status']}");
+final ips = dohARecords(data);
+if (ips.isNotEmpty) return ips.first;
+final cname = dohCnameTarget(data);
+if (cname != null && depth < 3) return _dohQuery(base, cname, depth: depth + 1);
+throw Exception('DoH 无 A 记录：$host');
+} finally {
+client.close();
+}
+}
+
+Future<String> _resolveViaDoh(String host) async {
+final now = DateTime.now();
+final cached = _dohCache[host];
+if (cached != null && now.isBefore(cached.expires)) return cached.ip;
+Object? lastError;
+for (final base in _dohProviders) {
+try {
+final ip = await _dohQuery(base, host);
+_dohCache[host] = _DohCacheEntry(ip, now.add(const Duration(minutes: 5)));
+return ip;
+} catch (e) {
+lastError = e;
+}
+}
+throw lastError!;
+}
+
+bool _isDnsFailure(SocketException e) {
+if (e.osError?.errorCode == 7) return true;
+return e.message.contains('Failed host lookup');
+}
+
+/// HttpClient 自定义连接工厂：先走正常连接（系统 DNS）；只有 DNS 解析失败时
+/// 才改走 DoH 解析后按 IP 直连。https 时 SecureSocket.secure 用原始域名做
+/// SNI 与证书校验（绝不放宽校验）；http 直接连 IP。
+/// 注意：HttpClient 不会再对工厂返回的 socket 做 TLS 升级，https 必须由
+/// 工厂自己返回已加密的 socket（默认工厂走 SecureSocket.startConnect）。
+Future<ConnectionTask<Socket>> _dohConnectionFactory(
+Uri url,
+String? proxyHost,
+int? proxyPort,
+) async {
+if (proxyHost != null) {
+return ConnectionTask.fromSocket(
+Socket.connect(proxyHost, proxyPort ?? 80),
+() {},
+);
+}
+final isSecure = url.isScheme('https');
+Future<Socket> connect() async {
+try {
+if (isSecure) {
+return await SecureSocket.connect(url.host, url.port);
+}
+return await Socket.connect(url.host, url.port);
+} on SocketException catch (e) {
+if (!_isDnsFailure(e)) rethrow;
+final ip = await _resolveViaDoh(url.host);
+final raw = await Socket.connect(ip, url.port);
+if (isSecure) {
+return await SecureSocket.secure(raw, host: url.host);
+}
+return raw;
+}
+}
+return ConnectionTask.fromSocket(connect(), () {});
+}
+
 Future<String> _getText(String url, {int timeoutSeconds = 15}) async {
 final client = HttpClient();
 client.connectionTimeout = Duration(seconds: timeoutSeconds);
+client.connectionFactory = _dohConnectionFactory;
 try {
 final req = await client.getUrl(Uri.parse(url));
 req.headers.set('User-Agent', _browserUa);
