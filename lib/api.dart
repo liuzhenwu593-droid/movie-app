@@ -459,6 +459,228 @@ ParseLog.add('解析 $url', '失败：$e');
 return url;
 }
 
+/// 上游抓取结果（供播放代理用；分片是二进制，不能走 _getText 的 UTF-8 解码）。
+class UpstreamResult {
+const UpstreamResult(this.statusCode, this.bytes, this.contentType);
+
+final int statusCode;
+final List<int> bytes;
+final String? contentType;
+}
+
+/// 播放代理的上游抓取函数：默认 [_fetchUpstreamBytes]，测试可注入假实现。
+typedef ProxyFetcher = Future<UpstreamResult> Function(
+String url, {
+String? range,
+});
+
+/// 经 DoH 连接工厂抓取上游字节：播放列表与分片都走 Dart HttpClient，
+/// 不经过系统 DNS（ExoPlayer 直连 m3u8 域名在用户手机上解析失败）。
+Future<UpstreamResult> _fetchUpstreamBytes(
+String url, {
+String? range,
+int timeoutSeconds = 15,
+}) async {
+final client = HttpClient();
+client.connectionTimeout = Duration(seconds: timeoutSeconds);
+client.connectionFactory = _dohConnectionFactory;
+try {
+final req = await client.getUrl(Uri.parse(url));
+req.headers.set('User-Agent', _browserUa);
+if (range != null) req.headers.set(HttpHeaders.rangeHeader, range);
+final resp = await req.close().timeout(Duration(seconds: timeoutSeconds));
+final bytes = await resp
+.fold<List<int>>(<int>[], (prev, el) => prev..addAll(el))
+.timeout(Duration(seconds: timeoutSeconds));
+if (resp.statusCode != 200 && resp.statusCode != 206) {
+throw HttpException('HTTP ${resp.statusCode}');
+}
+return UpstreamResult(
+resp.statusCode,
+bytes,
+resp.headers.contentType?.value,
+);
+} finally {
+client.close();
+}
+}
+
+/// HLS 播放列表重写结果：重写后的文本 + 列表里引用的全部上游 URL
+/// （分片 / 密钥 / 嵌套列表），代理只放行这些 URL。
+typedef RewrittenPlaylist = ({String text, List<Uri> upstream});
+
+final _playlistUriAttr = RegExp(r'URI="([^"]+)"');
+
+/// 把 HLS 播放列表里的分片/密钥/嵌套列表地址改写为经本地代理的地址。
+/// - 不以 # 开头的非空行是媒体 URI：按 base 解析后改写。
+/// - # 行里的 URI="..."（EXT-X-KEY / EXT-X-MAP / EXT-X-MEDIA）同样改写。
+/// - 其他 # 行原样保留；data: URI 不动。
+RewrittenPlaylist rewriteHlsPlaylist(
+String text,
+Uri base,
+String Function(Uri absolute) toProxy,
+) {
+final upstream = <Uri>[];
+String rewriteUri(String raw) {
+final trimmed = raw.trim();
+if (trimmed.isEmpty || trimmed.startsWith('data:')) return raw;
+final absolute = base.resolve(trimmed);
+upstream.add(absolute);
+return toProxy(absolute);
+}
+
+final out = <String>[];
+for (final line in text.split('\n')) {
+if (line.startsWith('#')) {
+out.add(line.replaceAllMapped(_playlistUriAttr, (m) {
+final raw = m.group(1)!;
+if (raw.startsWith('data:')) return m.group(0)!;
+return 'URI="${rewriteUri(raw)}"';
+}));
+} else if (line.trim().isEmpty) {
+out.add(line);
+} else {
+out.add(rewriteUri(line));
+}
+}
+return (text: out.join('\n'), upstream: upstream);
+}
+
+bool _looksLikePlaylistText(String text) =>
+text.trimLeft().startsWith('#EXTM3U');
+
+bool _looksLikePlaylistBytes(List<int> bytes) {
+var i = 0;
+// 跳过 UTF-8 BOM。
+if (bytes.length >= 3 &&
+bytes[0] == 0xEF &&
+bytes[1] == 0xBB &&
+bytes[2] == 0xBF) {
+i = 3;
+}
+const marker = '#EXTM3U';
+if (bytes.length - i < marker.length) return false;
+for (var j = 0; j < marker.length; j++) {
+if (bytes[i + j] != marker.codeUnitAt(j)) return false;
+}
+return true;
+}
+
+/// 播放器本地回环代理：ExoPlayer 走系统 DNS，资源站 m3u8/分片域名在用户
+/// 手机上解析失败；代理把播放流量经 Dart HttpClient（DoH）拉取，再以
+/// http://127.0.0.1 喂给播放器，播放器全程不查 DNS。
+///
+/// 只放行当前剧集播放列表里出现过的上游 URL（分片/密钥/嵌套列表），其他
+/// 路径一律 404；只绑 loopback。播放器 dispose 时必须 stop()。
+class PlaybackProxy {
+PlaybackProxy({ProxyFetcher fetcher = _fetchUpstreamBytes})
+: _fetcher = fetcher;
+
+final ProxyFetcher _fetcher;
+HttpServer? _server;
+final Set<String> _allowed = {};
+String? _playlistText;
+
+bool get isRunning => _server != null;
+
+/// 抓取上游播放列表、重写其中地址为本地代理地址、启动回环服务，
+/// 返回喂给播放器的本地播放列表地址。
+Future<String> start(String upstreamPlaylistUrl) async {
+await stop();
+final result = await _fetcher(upstreamPlaylistUrl);
+final text = utf8.decode(result.bytes);
+if (!_looksLikePlaylistText(text)) {
+throw Exception('播放地址不是 m3u8：$upstreamPlaylistUrl');
+}
+final base = Uri.parse(upstreamPlaylistUrl);
+final rewritten = rewriteHlsPlaylist(text, base, _proxyUrl);
+_allowed
+..clear()
+..addAll(rewritten.upstream.map((u) => u.toString()));
+_playlistText = rewritten.text;
+_server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+_server!.listen(_handle, onError: (_) {});
+return 'http://127.0.0.1:${_server!.port}/playlist.m3u8';
+}
+
+Future<void> stop() async {
+final server = _server;
+_server = null;
+_playlistText = null;
+_allowed.clear();
+await server?.close(force: true);
+}
+
+String _proxyUrl(Uri upstream) =>
+'/s?u=${Uri.encodeQueryComponent(upstream.toString())}';
+
+Future<void> _handle(HttpRequest req) async {
+try {
+final path = req.uri.path;
+if (path == '/playlist.m3u8') {
+final text = _playlistText;
+if (text == null) {
+req.response
+..statusCode = HttpStatus.notFound
+..close();
+return;
+}
+req.response
+..headers.contentType =
+ContentType('application', 'vnd.apple.mpegurl')
+..write(text);
+await req.response.close();
+return;
+}
+if (path == '/s') {
+final upstream = req.uri.queryParameters['u'];
+if (upstream == null || !_allowed.contains(upstream)) {
+req.response
+..statusCode = HttpStatus.notFound
+..close();
+return;
+}
+final range = req.headers.value(HttpHeaders.rangeHeader);
+final result = await _fetcher(upstream, range: range);
+if (_looksLikePlaylistBytes(result.bytes)) {
+// 嵌套播放列表：同样重写后返回，并把新分片加入放行名单。
+final text = utf8.decode(result.bytes);
+final rewritten = rewriteHlsPlaylist(
+text,
+Uri.parse(upstream),
+_proxyUrl,
+);
+_allowed.addAll(rewritten.upstream.map((u) => u.toString()));
+req.response
+..headers.contentType =
+ContentType('application', 'vnd.apple.mpegurl')
+..write(rewritten.text);
+await req.response.close();
+return;
+}
+final resp = req.response;
+resp.statusCode = result.statusCode;
+if (result.contentType != null) {
+resp.headers.set(HttpHeaders.contentTypeHeader, result.contentType!);
+}
+resp.headers.set(HttpHeaders.contentLengthHeader, result.bytes.length);
+resp.add(result.bytes);
+await resp.close();
+return;
+}
+req.response
+..statusCode = HttpStatus.notFound
+..close();
+} catch (_) {
+try {
+req.response
+..statusCode = HttpStatus.badGateway
+..close();
+} catch (_) {}
+}
+}
+}
+
 /// DoH 兜底：用户手机上系统 DNS 解析不到资源站域名时（挂 VPN 与不挂都失败，
 /// MoonTVPlus 能刷说明不是源的问题），改走 DNS-over-HTTPS 解析再按 IP 直连。
 /// DoH 解析结果只做内存缓存（5 分钟）。安全底线：TLS 校验绝不放宽——

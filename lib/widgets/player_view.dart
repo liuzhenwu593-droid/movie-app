@@ -85,6 +85,7 @@ class PlayerView extends StatefulWidget {
 
 class PlayerViewState extends State<PlayerView> with WidgetsBindingObserver {
   VideoPlayerController? _controller;
+  PlaybackProxy? _proxy;
   late List<VodEpisode> _episodes;
   late String _groupLabel;
   late int _index;
@@ -196,6 +197,28 @@ class PlayerViewState extends State<PlayerView> with WidgetsBindingObserver {
     _showFlash('已跳过片头', right: true);
   }
 
+  /// 异常简述（一行，截断），附在播放失败提示后面。
+  String _shortReason(Object e) {
+    final s = e.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    return s.length > 60 ? '${s.substring(0, 60)}…' : s;
+  }
+
+  /// 停止当前播放代理（换集/切源/失败/dispose 时调用）。
+  Future<void> _stopProxy() async {
+    final proxy = _proxy;
+    _proxy = null;
+    await proxy?.stop();
+  }
+
+  /// 启动本地回环代理并返回喂给播放器的地址（播放流量走 Dart/DoH，
+  /// 播放器不查系统 DNS）。
+  Future<String> _startProxy(String upstreamUrl) async {
+    await _stopProxy();
+    final proxy = PlaybackProxy();
+    _proxy = proxy;
+    return proxy.start(upstreamUrl);
+  }
+
   Future<void> _initEpisode({bool resume = false}) async {
     setState(() {
       _error = null;
@@ -207,18 +230,20 @@ class PlayerViewState extends State<PlayerView> with WidgetsBindingObserver {
       final localPath =
           await widget.downloads.localPlaylistPath(_episodeKey);
       if (localPath != null) {
+        await _stopProxy();
         controller = VideoPlayerController.file(File(localPath));
       } else {
         final url = await resolvePlayUrl(_episode.url);
+        final localUrl = await _startProxy(url);
         controller = VideoPlayerController.networkUrl(
-          Uri.parse(url),
+          Uri.parse(localUrl),
           httpHeaders: _headers,
         );
       }
       controller.addListener(_onTick);
       final previous = _controller;
       setState(() => _controller = controller);
-      await controller.initialize();
+      await controller.initialize().timeout(const Duration(seconds: 20));
       await controller.setVolume(_volume);
       await controller.setPlaybackSpeed(_speed);
       if (resume) {
@@ -241,6 +266,7 @@ class PlayerViewState extends State<PlayerView> with WidgetsBindingObserver {
         controller.removeListener(_onTick);
         await controller.dispose();
       }
+      await _stopProxy();
       // Local file failed: fall back to the network URL once.
       final wasFile = await widget.downloads.localPlaylistPath(_episodeKey) !=
           null;
@@ -249,23 +275,29 @@ class PlayerViewState extends State<PlayerView> with WidgetsBindingObserver {
         return;
       }
       if (!mounted) return;
+      ParseLog.add('播放 ${_episode.name}', '失败：$e');
       setState(() {
-        _error = '播放失败：地址打不开，试试换一集或换源';
+        // 失败的 controller 已 dispose，必须置空，否则 _buildVideoStack
+        // 的报错分支（要求 controller == null）永远进不去，只剩转圈。
+        if (identical(_controller, controller)) _controller = null;
+        _error = '播放失败：地址打不开，试试换一集或换源（${_shortReason(e)}）';
       });
     }
   }
 
   Future<void> _initEpisodeNetwork({bool resume = false}) async {
+    VideoPlayerController? controller;
     try {
       final url = await resolvePlayUrl(_episode.url);
-      final controller = VideoPlayerController.networkUrl(
-        Uri.parse(url),
+      final localUrl = await _startProxy(url);
+      controller = VideoPlayerController.networkUrl(
+        Uri.parse(localUrl),
         httpHeaders: _headers,
       );
       controller.addListener(_onTick);
       final previous = _controller;
       setState(() => _controller = controller);
-      await controller.initialize();
+      await controller.initialize().timeout(const Duration(seconds: 20));
       await controller.setVolume(_volume);
       await controller.setPlaybackSpeed(_speed);
       if (resume) {
@@ -286,10 +318,17 @@ class PlayerViewState extends State<PlayerView> with WidgetsBindingObserver {
       });
       _resetHideTimer();
       _loadDanmaku();
-    } catch (_) {
+    } catch (e) {
+      if (controller != null) {
+        controller.removeListener(_onTick);
+        await controller.dispose();
+      }
+      await _stopProxy();
       if (!mounted) return;
+      ParseLog.add('播放 ${_episode.name}', '失败：$e');
       setState(() {
-        _error = '播放失败：地址打不开，试试换一集或换源';
+        if (identical(_controller, controller)) _controller = null;
+        _error = '播放失败：地址打不开，试试换一集或换源（${_shortReason(e)}）';
       });
     }
   }
@@ -538,6 +577,7 @@ class PlayerViewState extends State<PlayerView> with WidgetsBindingObserver {
       controller.removeListener(_onTick);
       controller.dispose();
     }
+    unawaited(_stopProxy());
     super.dispose();
   }
 
